@@ -58,6 +58,25 @@ MODULE_VERSION ?= $(shell git rev-parse --short HEAD)
 TARGET ?= $(FIOARCH)_cc$(CCMAJOR)$(CCMINOR)
 
 KFIO_LIB ?= kfio/$(TARGET)_libkfio.o
+
+# Kernels built with CONFIG_KLP_BUILD (7.0 and later) make kbuild run objtool
+# once on the linked module instead of on every object ("delay-objtool").
+# That single run also sees the prebuilt libkfio.o, stops at its calls into
+# stripped local functions ("unannotated intra-function call") and writes
+# nothing. objtool_wrapper hides the error, so the build succeeds with a
+# module that has no .retpoline_sites, .return_sites, .call_sites or
+# .static_call_sites.
+# The delay only serves livepatch generation there, so switch it off and get
+# the per-object run of older kernels back. It must stay on when IBT or Clang
+# LTO asked for it: those need objtool to see the whole module.
+KERNEL_AUTOCONF = $(KERNEL_BUILD)/include/config/auto.conf
+kernel_config_y = $(shell grep -s -x 'CONFIG_$(1)=y' $(KERNEL_AUTOCONF))
+ifneq ($(call kernel_config_y,KLP_BUILD),)
+ifeq ($(call kernel_config_y,X86_KERNEL_IBT)$(call kernel_config_y,LTO_CLANG),)
+OBJTOOL_PER_OBJECT = delay-objtool=
+endif
+endif
+
 LAST_KFIO_LIB := x86_64_latest_libkfio.o_shipped
 KFIO_LIB_CMD ?= kfio/.$(TARGET)_libkfio.o.cmd
 
@@ -144,6 +163,7 @@ modules modules_install: check_target_kernel check_n_fix_kfio_ccver include/fio/
 	INSTALL_MOD_PATH=$(INSTALL_ROOT) \
 	KFIO_LIB=$(KFIO_LIB) \
 	objtool=$(shell pwd)/objtool_wrapper \
+	$(OBJTOOL_PER_OBJECT) \
 	$@
 
 endif
